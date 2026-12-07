@@ -1,0 +1,48 @@
+name: Build LifeTrack APK
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip the project
+        run: unzip -q LifeTrack_Source.zip -d work
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android 16 (API 36) SDK
+        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      - name: Unit tests and debug APK
+        working-directory: work/LifeTrack
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeTrack-debug-apk
+          path: work/LifeTrack/app/build/outputs/apk/debug/*.apk
+
+      - name: Upload build reports (if something failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            work/LifeTrack/app/build/reports
+            work/LifeTrack/app/build/test-results
