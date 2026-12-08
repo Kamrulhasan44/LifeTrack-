@@ -20,10 +20,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify source archive exists
+      - name: Verify source ZIP
         run: test -f LifeTrack_Final_Source.zip
 
-      - name: Extract Android project
+      - name: Extract LifeTrack project
         run: |
           mkdir -p build-src
           unzip -q LifeTrack_Final_Source.zip -d build-src
@@ -37,18 +37,20 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Gradle 8.14.3
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Build debug APK
-        run: gradle -p build-src/LifeTrack --no-daemon :app:assembleDebug
+      - name: Build LifeTrack Debug APK
+        run: |
+          gradle -p build-src/LifeTrack --no-daemon :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
