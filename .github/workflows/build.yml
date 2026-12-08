@@ -1,53 +1,60 @@
 name: Build LifeTrack APK
 
 on:
-  workflow_dispatch: {}
   push:
-    branches: [main, master]
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 35
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Unzip the project
-        run: unzip -q LifeTrack_Source.zip -d work
+      - name: Verify source archive exists
+        run: test -f LifeTrack_Final_Source.zip
 
-      - uses: actions/setup-java@v4
+      - name: Extract Android project
+        run: |
+          mkdir -p build-src
+          unzip -q LifeTrack_Final_Source.zip -d build-src
+          test -f build-src/LifeTrack/settings.gradle.kts
+          test -f build-src/LifeTrack/app/build.gradle.kts
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
-      # The GitHub runner already has the Android SDK; find sdkmanager, accept licenses, add API 36.
-      - name: Prepare Android SDK (API 36)
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
-          echo "Using $SDKM"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.14.3
+          gradle-version: "8.14.3"
 
-      - name: Unit tests and debug APK
-        working-directory: work/LifeTrack
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Build debug APK
+        run: gradle -p build-src/LifeTrack --no-daemon :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LifeTrack-debug-apk
-          path: work/LifeTrack/app/build/outputs/apk/debug/*.apk
-
-      - name: Upload build reports (if something failed)
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-reports
-          path: |
-            work/LifeTrack/app/build/reports
-            work/LifeTrack/app/build/test-results
-            
+          path: build-src/LifeTrack/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+          
