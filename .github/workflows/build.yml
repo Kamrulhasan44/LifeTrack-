@@ -1,62 +1,83 @@
 name: Build LifeTrack APK
 
 on:
+  workflow_dispatch: {}
   push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
-  workflow_dispatch:
+    branches: [main, master]
 
-permissions:
-  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Verify source ZIP
-        run: test -f LifeTrack_Final_Source.zip
-
-      - name: Extract LifeTrack project
+      # Works with either layout: LifeTrack_Source.zip in the repo root, or a plain LifeTrack/ folder.
+      - name: Prepare the project
         run: |
-          mkdir -p build-src
-          unzip -q LifeTrack_Final_Source.zip -d build-src
-          test -f build-src/LifeTrack/settings.gradle.kts
-          test -f build-src/LifeTrack/app/build.gradle.kts
+          mkdir -p work
+          if [ -f LifeTrack_Source.zip ]; then
+            unzip -q LifeTrack_Source.zip -d work
+          elif [ -d LifeTrack ]; then
+            cp -r LifeTrack work/
+          else
+            echo "Neither LifeTrack_Source.zip nor a LifeTrack/ folder was found in the repository root." >&2
+            exit 1
+          fi
+          ls work/LifeTrack
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK packages
+      # The GitHub runner already has the Android SDK; accept licenses and add API 36.
+      - name: Prepare Android SDK (API 36)
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          echo "Using $SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Set up Gradle 8.14.3
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.14.3"
+          gradle-version: 8.14.3
 
-      - name: Build LifeTrack Debug APK
-        run: |
-          gradle -p build-src/LifeTrack --no-daemon :app:assembleDebug
+      # 1) The APK first, so you always get it if the code compiles.
+      - name: Build debug APK
+        working-directory: work/LifeTrack
+        run: gradle :app:assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LifeTrack-debug-apk
-          path: build-src/LifeTrack/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          path: work/LifeTrack/app/build/outputs/apk/debug/*.apk
+
+      # 2) Unit tests (reported, but a failing test does not hide the APK).
+      - name: Unit tests
+        id: unit_tests
+        continue-on-error: true
+        working-directory: work/LifeTrack
+        run: gradle :app:testDebugUnitTest --stacktrace
+
+      - name: Upload build and test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            work/LifeTrack/app/build/reports
+            work/LifeTrack/app/build/test-results
+
+      - name: Fail the run if unit tests failed
+        if: steps.unit_tests.outcome == 'failure'
+        run: |
+          echo "Unit tests failed - the APK was still built (see the artifacts)." >&2
+          exit 1
           
