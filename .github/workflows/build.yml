@@ -20,6 +20,12 @@ jobs:
       - name: Prepare the project
         run: |
           mkdir -p work
+          COUNT=$(ls -1 *.zip 2>/dev/null | wc -l)
+          echo "Found $COUNT zip file(s):"; ls -la *.zip 2>/dev/null || true
+          if [ "$COUNT" -gt 1 ]; then
+            echo "ERROR: more than one .zip in the repository root. Keep ONLY LifeTrack_Source.zip." >&2
+            exit 1
+          fi
           if [ -f LifeTrack_Source.zip ]; then
             unzip -q LifeTrack_Source.zip -d work
           elif [ -d LifeTrack ]; then
@@ -29,6 +35,17 @@ jobs:
             exit 1
           fi
           ls work/LifeTrack
+
+      # Stops the build with a clear message if an OLD source zip is being used.
+      - name: Verify this is the new source (version 0.4.0)
+        run: |
+          cd work/LifeTrack
+          echo "Zip files in repo root:"; ls -la ../../*.zip 2>/dev/null || true
+          grep -n "versionName" app/build.gradle.kts
+          grep -n "DB_VERSION =" app/src/main/java/com/kamrulhasan/lifetrack/core/database/LifeTrackDbHelper.kt
+          test -f app/src/main/java/com/kamrulhasan/lifetrack/reading/ui/KhatamsActivity.kt || { echo "ERROR: old source zip - KhatamsActivity.kt is missing. Replace LifeTrack_Source.zip in the repository root with the new one." >&2; exit 1; }
+          grep -q 'versionName = "0.4.0"' app/build.gradle.kts || { echo "ERROR: old source zip (version is not 0.4.0)." >&2; exit 1; }
+          echo "OK: new source detected."
 
       - uses: actions/setup-java@v4
         with:
