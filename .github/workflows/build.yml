@@ -97,4 +97,3 @@ jobs:
         run: |
           echo "Unit tests failed - the APK was still built (see the artifacts)." >&2
           exit 1
-          
