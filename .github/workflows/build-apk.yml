@@ -1,0 +1,141 @@
+name: Build LifeTrack APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare the project
+        run: |
+          python3 - <<'PY'
+          import os, shutil, sys, zipfile
+
+          SKIP = {".git", ".github", "work"}
+          MIN_BYTES = 10_000  # a real project zip is far bigger than this
+
+          def find_zips():
+              found = []
+              for root, dirs, files in os.walk("."):
+                  dirs[:] = [d for d in dirs if d not in SKIP]
+                  for f in files:
+                      if f.lower().endswith(".zip"):
+                          p = os.path.join(root, f)
+                          found.append((os.path.getsize(p), p))
+              return sorted(found, reverse=True)
+
+          def find_project_root(base):
+              for root, dirs, files in os.walk(base):
+                  if "settings.gradle.kts" in files or "settings.gradle" in files:
+                      return root
+              return None
+
+          os.makedirs("work", exist_ok=True)
+          zips = find_zips()
+          print("Zip files found:")
+          for size, p in zips:
+              print(f"  {size:>12,} bytes  {p}")
+
+          project = None
+          for size, p in zips:  # biggest first
+              if size < MIN_BYTES:
+                  print(f"SKIP {p}: only {size} bytes - the upload is empty or broken. Upload it again.")
+                  continue
+              if not zipfile.is_zipfile(p):
+                  print(f"SKIP {p}: not a valid zip file.")
+                  continue
+              dest = "work/extracted"
+              shutil.rmtree(dest, ignore_errors=True)
+              with zipfile.ZipFile(p) as z:
+                  bad = z.testzip()
+                  if bad:
+                      print(f"SKIP {p}: corrupt entry {bad}")
+                      continue
+                  z.extractall(dest)
+              project = find_project_root(dest)
+              if project:
+                  print(f"Using {p} -> {project}")
+                  break
+              print(f"SKIP {p}: no settings.gradle(.kts) inside.")
+
+          if project is None:  # fall back to a project committed as normal files
+              project = find_project_root(".")
+              if project and (project.startswith("./work") or project.startswith("./.git")):
+                  project = None
+              if project:
+                  print(f"No usable zip; using project folder committed in the repo: {project}")
+
+          if project is None:
+              sys.exit("ERROR: no valid zip and no Gradle project found in the repo.")
+
+          shutil.rmtree("work/project", ignore_errors=True)
+          shutil.copytree(project, "work/project")
+          print("Project ready in work/project")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write("PROJECT_DIR=work/project\n")
+          PY
+          echo "--- project files ---"
+          ls -la work/project
+
+      - name: Verify this is the new source (version 0.4.0)
+        run: |
+          grep -n 'versionName' work/project/app/build.gradle.kts
+          grep -q 'versionName = "0.4.0"' work/project/app/build.gradle.kts
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prepare Android SDK (API 36)
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Android SDK: $SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          echo "sdk.dir=$SDK" > work/project/local.properties
+
+      # The project has no gradlew, so install Gradle 8.14.3 (the version the project expects).
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Build debug APK
+        working-directory: work/project
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeTrack-debug-apk
+          path: work/project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Unit tests
+        id: unit
+        continue-on-error: true
+        working-directory: work/project
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload build and test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-and-test-reports
+          path: |
+            work/project/app/build/reports
+            work/project/app/build/test-results
+          if-no-files-found: ignore
+
+      - name: Fail the run if unit tests failed
+        if: steps.unit.outcome == 'failure'
+        run: |
+          echo "Unit tests failed (the APK was still built and uploaded)."
+          exit 1
+          
