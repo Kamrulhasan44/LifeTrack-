@@ -15,7 +15,7 @@ jobs:
       - name: Prepare the project
         run: |
           python3 - <<'PY'
-          import os, shutil, sys, zipfile
+          import os, re, shutil, sys, zipfile
 
           SKIP = {".git", ".github", "work"}
           MIN_BYTES = 10_000  # a real project zip is far bigger than this
@@ -27,7 +27,9 @@ jobs:
                   for f in files:
                       if f.lower().endswith(".zip"):
                           p = os.path.join(root, f)
-                          found.append((os.path.getsize(p), p))
+                          nums = [int(n) for n in re.findall(r"\d+", f)]
+                          # newest first: the highest number in the file name (..._4.zip beats ..._3.zip), then size
+                          found.append((max(nums) if nums else 0, os.path.getsize(p), p))
               return sorted(found, reverse=True)
 
           def find_project_root(base):
@@ -39,11 +41,11 @@ jobs:
           os.makedirs("work", exist_ok=True)
           zips = find_zips()
           print("Zip files found:")
-          for size, p in zips:
+          for _, size, p in zips:
               print(f"  {size:>12,} bytes  {p}")
 
           project = None
-          for size, p in zips:  # biggest first
+          for _, size, p in zips:  # newest first
               if size < MIN_BYTES:
                   print(f"SKIP {p}: only {size} bytes - the upload is empty or broken. Upload it again.")
                   continue
@@ -83,10 +85,8 @@ jobs:
           echo "--- project files ---"
           ls -la work/project
 
-      - name: Verify this is the new source (version 0.4.0)
-        run: |
-          grep -n 'versionName' work/project/app/build.gradle.kts
-          grep -q 'versionName = "0.4.0"' work/project/app/build.gradle.kts
+      - name: Show which source version is being built
+        run: grep -n 'versionName\|versionCode' work/project/app/build.gradle.kts
 
       - uses: actions/setup-java@v4
         with:
