@@ -1,4 +1,4 @@
-# Builds the newest LifeTrack_Source_<number>.zip in the repo (currently LifeTrack_Source_40.zip, version 0.5.29).
+# Builds the newest LifeTrack_Source_<number>.zip in the repo (currently LifeTrack_Source_41.zip, version 0.5.30).
 name: Build LifeTrack APK
 
 on:
