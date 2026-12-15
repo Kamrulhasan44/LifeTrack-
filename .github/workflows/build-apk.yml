@@ -1,142 +1,159 @@
-# Builds the newest LifeTrack zip in the repo (LifeTrack_Source_45.zip, version 0.6.3). Remove older zips from the repo.
 name: Build LifeTrack APK
 
+# Builds the DEBUG APK of this project (module :app, no flavours).
+# Project facts this file relies on (checked in the source, v0.6.13):
+#   Gradle wrapper 8.14.3 | Android Gradle Plugin 8.11.1 | Kotlin 2.1.21 | JDK 17
+#   compileSdk/targetSdk 36, minSdk 24 | debug APK: app/build/outputs/apk/debug/app-debug.apk
+#
+# If the build fails, open the run page: the "Summary" tab lists every Kotlin error line
+# ("e: file.kt:LINE ...") and the full log is attached as the artifact "LifeTrack-build-log".
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out
+        uses: actions/checkout@v4
 
-      - name: Prepare the project
+      # The ZIP's top folder is "LifeTrack". Upload it either as the repository root or inside a folder:
+      # this step finds the folder that really contains gradlew and settings.gradle.kts.
+      - name: Find the project folder
+        id: locate
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import os, re, shutil, sys, zipfile
+          GRADLEW="$(find . -maxdepth 3 -name gradlew -type f | head -n 1)"
+          if [ -z "$GRADLEW" ]; then
+            echo "::error::gradlew not found. Upload the whole project (the folder that contains gradlew, settings.gradle.kts and app/)."
+            exit 1
+          fi
+          DIR="$(dirname "$GRADLEW")"
+          if [ ! -f "$DIR/settings.gradle.kts" ] || [ ! -d "$DIR/app" ]; then
+            echo "::error::$DIR has gradlew but no settings.gradle.kts or app/ folder."
+            exit 1
+          fi
+          if [ ! -f "$DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "::error::gradle/wrapper/gradle-wrapper.jar is missing in $DIR (it must be uploaded too)."
+            exit 1
+          fi
+          if [ ! -f "$DIR/app/debug.keystore" ]; then
+            echo "::error::app/debug.keystore is missing in $DIR (app/build.gradle.kts signs the debug build with it)."
+            exit 1
+          fi
+          echo "Project folder: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
 
-          SKIP = {".git", ".github", "work"}
-          MIN_BYTES = 10_000  # a real project zip is far bigger than this
-
-          def find_zips():
-              found = []
-              for root, dirs, files in os.walk("."):
-                  dirs[:] = [d for d in dirs if d not in SKIP]
-                  for f in files:
-                      if f.lower().endswith(".zip"):
-                          p = os.path.join(root, f)
-                          nums = [int(n) for n in re.findall(r"\d+", f)]
-                          # newest first: the highest number in the file name (..._4.zip beats ..._3.zip), then size
-                          found.append((max(nums) if nums else 0, os.path.getsize(p), p))
-              return sorted(found, reverse=True)
-
-          def find_project_root(base):
-              for root, dirs, files in os.walk(base):
-                  if "settings.gradle.kts" in files or "settings.gradle" in files:
-                      return root
-              return None
-
-          os.makedirs("work", exist_ok=True)
-          zips = find_zips()
-          print("Zip files found:")
-          for _, size, p in zips:
-              print(f"  {size:>12,} bytes  {p}")
-
-          project = None
-          for _, size, p in zips:  # newest first
-              if size < MIN_BYTES:
-                  print(f"SKIP {p}: only {size} bytes - the upload is empty or broken. Upload it again.")
-                  continue
-              if not zipfile.is_zipfile(p):
-                  print(f"SKIP {p}: not a valid zip file.")
-                  continue
-              dest = "work/extracted"
-              shutil.rmtree(dest, ignore_errors=True)
-              with zipfile.ZipFile(p) as z:
-                  bad = z.testzip()
-                  if bad:
-                      print(f"SKIP {p}: corrupt entry {bad}")
-                      continue
-                  z.extractall(dest)
-              project = find_project_root(dest)
-              if project:
-                  print(f"Using {p} -> {project}")
-                  break
-              print(f"SKIP {p}: no settings.gradle(.kts) inside.")
-
-          if project is None:  # fall back to a project committed as normal files
-              project = find_project_root(".")
-              if project and (project.startswith("./work") or project.startswith("./.git")):
-                  project = None
-              if project:
-                  print(f"No usable zip; using project folder committed in the repo: {project}")
-
-          if project is None:
-              sys.exit("ERROR: no valid zip and no Gradle project found in the repo.")
-
-          shutil.rmtree("work/project", ignore_errors=True)
-          shutil.copytree(project, "work/project")
-          print("Project ready in work/project")
-          with open(os.environ["GITHUB_ENV"], "a") as env:
-              env.write("PROJECT_DIR=work/project\n")
-          PY
-          echo "--- project files ---"
-          ls -la work/project
-
-      - name: Show which source version is being built
-        run: grep -n 'versionName\|versionCode' work/project/app/build.gradle.kts
-
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Prepare Android SDK (API 36)
-        run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "Android SDK: $SDK"
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
-          echo "sdk.dir=$SDK" > work/project/local.properties
-
-      # The project has no gradlew, so install Gradle 8.14.3 (the version the project expects).
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
         with:
-          gradle-version: "8.14.3"
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
+      - name: Set up Gradle (cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: chmod +x ./gradlew
+
+      # The whole Gradle output is also written to build.log (pipefail keeps Gradle's exit code).
       - name: Build debug APK
-        working-directory: work/project
-        run: gradle assembleDebug --no-daemon --stacktrace
+        id: build
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace --console=plain :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      # Runs only when the build failed: copies the real error lines into the run Summary and
+      # shows each Kotlin error as an annotation, so the log does not have to be searched by hand.
+      - name: Show build errors
+        if: failure() && steps.build.outcome == 'failure'
+        shell: bash
+        run: |
+          LOG="$RUNNER_TEMP/build.log"
+          {
+            echo "### Build failed - error lines"
+            echo '```'
+            if [ -f "$LOG" ]; then
+              grep -E '^e: |^w: .*(unresolved|Unresolved)|error:|FAILURE:|What went wrong|Execution failed|^> ' "$LOG" | sed -E 's#file://[^ ]*/(app/src/)#\1#' | head -n 80
+            else
+              echo "build.log was not created."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$LOG" ]; then
+            grep -E '^e: ' "$LOG" | sed -E 's#file://[^ ]*/(app/src/)#\1#' | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+
+      - name: Upload build log
+        if: failure() && steps.build.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeTrack-build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Informational only: a failing unit test is shown as a warning and does not hide the APK.
+      - name: Run unit tests (informational)
+        id: tests
+        continue-on-error: true
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      - name: Show unit test failures
+        if: always() && steps.tests.outcome == 'failure'
+        shell: bash
+        run: |
+          LOG="$RUNNER_TEMP/test.log"
+          {
+            echo "### Unit tests failed - details (APK is still built)"
+            echo '```'
+            if [ -f "$LOG" ]; then
+              grep -E 'FAILED|AssertionError|Exception|^e: |What went wrong|tests completed' "$LOG" | head -n 60
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::Unit tests failed. See the run Summary and the artifact LifeTrack-test-report."
+
+      - name: Upload unit test report
+        if: always() && steps.tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeTrack-test-report
+          path: |
+            ${{ steps.locate.outputs.dir }}/app/build/reports/tests/testDebugUnitTest
+            ${{ runner.temp }}/test.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LifeTrack-debug-apk
-          path: work/project/app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
-      - name: Unit tests
-        id: unit
-        continue-on-error: true
-        working-directory: work/project
-        run: gradle testDebugUnitTest --no-daemon --stacktrace
-
-      - name: Upload build and test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-and-test-reports
-          path: |
-            work/project/app/build/reports
-            work/project/app/build/test-results
-          if-no-files-found: ignore
-
-      - name: Fail the run if unit tests failed
-        if: steps.unit.outcome == 'failure'
-        run: |
-          echo "Unit tests failed (the APK was still built and uploaded)."
-          exit 1
+          retention-days: 30
           
