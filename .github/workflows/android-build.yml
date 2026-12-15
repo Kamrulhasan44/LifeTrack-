@@ -8,6 +8,7 @@ name: Build LifeTrack APK
 # If the build fails, open the run page: the "Summary" tab lists every Kotlin error line
 # ("e: file.kt:LINE ...") and the full log is attached as the artifact "LifeTrack-build-log".
 # If the project folder cannot be found, the log of the first step lists what is really in the repository.
+# A project uploaded as a .zip file is extracted automatically (a warning reminds you to upload the files instead).
 on:
   workflow_dispatch:
   push:
@@ -40,6 +41,19 @@ jobs:
             echo "::endgroup::"
           }
           SETTINGS="$(find . -maxdepth 6 -name settings.gradle.kts -type f -not -path './.git/*' | head -n 1)"
+          # The project was uploaded as a .zip file (GitHub does not open it): extract it here and build from the copy.
+          if [ -z "$SETTINGS" ]; then
+            while IFS= read -r Z; do
+              rm -rf "$RUNNER_TEMP/proj"
+              mkdir -p "$RUNNER_TEMP/proj"
+              unzip -q -o "$Z" -d "$RUNNER_TEMP/proj" || continue
+              SETTINGS="$(find "$RUNNER_TEMP/proj" -maxdepth 6 -name settings.gradle.kts -type f | head -n 1)"
+              if [ -n "$SETTINGS" ]; then
+                echo "::warning::The project was found inside the ZIP file $Z and was extracted automatically. Upload the extracted files (not the ZIP) to keep the repository clean."
+                break
+              fi
+            done < <(find . -maxdepth 3 -iname '*.zip' -type f -not -path './.git/*' | sort -rV)
+          fi
           if [ -z "$SETTINGS" ]; then
             show_tree
             ZIPS="$(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | head -n 3 | tr '\n' ' ')"
