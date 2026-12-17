@@ -1,14 +1,19 @@
-name: Build LifeTrack APK
+name: Build LifeTrack APK (Main + Lite)
 
-# Builds the DEBUG APK of this project (module :app, no flavours).
+# Builds TWO apps from this project (module :app, flavour dimension "edition"):
+#   LifeTrack       (full, fullDebug)  -> artifact "LifeTrack-debug-apk"   (com.kamrulhasan.lifetrack)
+#   LifeTrack Lite  (lite, liteSlim)   -> artifact "LifeTrack-Lite-apk"    (com.kamrulhasan.lifetrack.lite, smaller APK, "LITE" ribbon on the icon)
+# Both install side by side. If one of them fails to build, the other one is still built and uploaded.
 # Project facts this file relies on (checked in the source, v0.6.14):
 #   Gradle wrapper 8.14.3 | Android Gradle Plugin 8.11.1 | Kotlin 2.1.21 | JDK 17
-#   compileSdk/targetSdk 36, minSdk 24 | debug APK: app/build/outputs/apk/debug/app-debug.apk
+#   compileSdk/targetSdk 36, minSdk 24
 #
 # If the build fails, open the run page: the "Summary" tab lists every Kotlin error line
 # ("e: file.kt:LINE ...") and the full log is attached as the artifact "LifeTrack-build-log".
 # If the project folder cannot be found, the log of the first step lists what is really in the repository.
-# A project uploaded as a .zip file is extracted automatically (a warning reminds you to upload the files instead).
+# A project uploaded as a .zip file is extracted automatically (you can upload the ZIP as it is; GitHub itself does not open it,
+# this workflow does). If several ZIPs are in the repository, the newest one is used. Rule: if loose project files
+# (settings.gradle.kts, app/ ...) exist in the repository, they win over any ZIP, so do not mix both.
 on:
   workflow_dispatch:
   push:
@@ -28,6 +33,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history: needed to find which uploaded ZIP is the newest
 
       # Finds the folder that holds settings.gradle.kts and app/ (repository root or any sub-folder, up to 6 levels).
       # If gradlew or gradle-wrapper.jar did not get uploaded, Gradle 8.14.3 is installed instead and used.
@@ -49,10 +56,15 @@ jobs:
               unzip -q -o "$Z" -d "$RUNNER_TEMP/proj" || continue
               SETTINGS="$(find "$RUNNER_TEMP/proj" -maxdepth 6 -name settings.gradle.kts -type f | head -n 1)"
               if [ -n "$SETTINGS" ]; then
-                echo "::warning::The project was found inside the ZIP file $Z and was extracted automatically. Upload the extracted files (not the ZIP) to keep the repository clean."
+                echo "::warning::Building from the ZIP file $Z (extracted automatically). Delete older ZIP files from the repository so only the newest one stays."
                 break
               fi
-            done < <(find . -maxdepth 3 -iname '*.zip' -type f -not -path './.git/*' | sort -rV)
+            done < <(
+              # newest uploaded ZIP first (by the time of the commit that added it), so an old ZIP is never used by mistake
+              find . -maxdepth 3 -iname '*.zip' -type f -not -path './.git/*' | while IFS= read -r ZF; do
+                printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$ZF" 2>/dev/null || echo 0)" "$ZF"
+              done | sort -t "$(printf '\t')" -k1,1nr | cut -f2-
+            )
           fi
           if [ -z "$SETTINGS" ]; then
             show_tree
@@ -113,8 +125,8 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: chmod +x ./gradlew
 
-      # The whole Gradle output is also written to build.log (pipefail keeps Gradle's exit code).
-      - name: Build debug APK
+      # --continue: if one app fails, the other is still built. The whole Gradle output is also written to build.log.
+      - name: Build both APKs (Main + Lite)
         id: build
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
@@ -122,7 +134,7 @@ jobs:
           GRADLE_CMD: ${{ steps.locate.outputs.cmd }}
         run: |
           set -o pipefail
-          $GRADLE_CMD --no-daemon --stacktrace --console=plain :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/build.log"
+          $GRADLE_CMD --no-daemon --stacktrace --console=plain :app:assembleFullDebug :app:assembleLiteSlim --continue 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       # Runs only when the build failed: copies the real error lines into the run Summary and
       # shows each Kotlin error as an annotation, so the log does not have to be searched by hand.
@@ -166,7 +178,7 @@ jobs:
           GRADLE_CMD: ${{ steps.locate.outputs.cmd }}
         run: |
           set -o pipefail
-          $GRADLE_CMD --no-daemon --console=plain :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
+          $GRADLE_CMD --no-daemon --console=plain :app:testFullDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       - name: Show unit test failures
         if: always() && steps.tests.outcome == 'failure'
@@ -194,10 +206,36 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload APK
+      - name: APK sizes
+        if: always() && steps.locate.outcome == 'success'
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          {
+            echo "### APK sizes"
+            for f in app/build/outputs/apk/full/debug/app-full-debug.apk app/build/outputs/apk/lite/slim/app-lite-slim.apk; do
+              if [ -f "$f" ]; then
+                echo "- \`$(basename "$f")\`: $(du -h "$f" | cut -f1)"
+              else
+                echo "- \`$(basename "$f")\`: NOT BUILT"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Main APK (LifeTrack)
+        if: always() && steps.locate.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: LifeTrack-debug-apk
-          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/full/debug/app-full-debug.apk
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Lite APK (LifeTrack Lite)
+        if: always() && steps.locate.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeTrack-Lite-apk
+          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/lite/slim/app-lite-slim.apk
+          if-no-files-found: warn
           retention-days: 30
