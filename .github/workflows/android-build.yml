@@ -4,7 +4,7 @@ name: Build LifeTrack APK (Main + Lite)
 #   LifeTrack       (full, fullDebug)  -> artifact "LifeTrack-debug-apk"   (com.kamrulhasan.lifetrack)
 #   LifeTrack Lite  (lite, liteSlim)   -> artifact "LifeTrack-Lite-apk"    (com.kamrulhasan.lifetrack.lite, smaller APK, "LITE" ribbon on the icon)
 # Both install side by side. If one of them fails to build, the other one is still built and uploaded.
-# Project facts this file relies on (checked in the source, v0.6.14):
+# Project facts this file relies on (checked in the source, v0.6.15):
 #   Gradle wrapper 8.14.3 | Android Gradle Plugin 8.11.1 | Kotlin 2.1.21 | JDK 17
 #   compileSdk/targetSdk 36, minSdk 24
 #
