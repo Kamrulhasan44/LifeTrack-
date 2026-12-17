@@ -53,6 +53,11 @@ jobs:
             while IFS= read -r Z; do
               rm -rf "$RUNNER_TEMP/proj"
               mkdir -p "$RUNNER_TEMP/proj"
+              echo "ZIP: $Z ($(stat -c %s "$Z") bytes)"
+              if ! unzip -tq "$Z" >/dev/null 2>&1; then
+                echo "::error::$Z is damaged or incomplete (the upload was cut off). Delete it from the repository and upload the ZIP again (a desktop browser is more reliable than a phone), or upload the extracted project files."
+                continue
+              fi
               unzip -q -o "$Z" -d "$RUNNER_TEMP/proj" || continue
               SETTINGS="$(find "$RUNNER_TEMP/proj" -maxdepth 6 -name settings.gradle.kts -type f | head -n 1)"
               if [ -n "$SETTINGS" ]; then
