@@ -5,7 +5,7 @@ name: Build LifeTrack APK (Main + Lite)
 #   LifeTrack Lite  (lite, liteSlim)   -> artifact "LifeTrack-Lite-<version>"  holding LifeTrack-Lite-<version>.apk  (com.kamrulhasan.lifetrack.lite, smaller APK, "LITE" ribbon on the icon)
 # <version> is read from versionName in app/build.gradle.kts (for example 0.6.16), so every build has a clear name.
 # Both install side by side. If one of them fails to build, the other one is still built and uploaded.
-# Project facts this file relies on (checked in the source, v0.6.16):
+# Project facts this file relies on (checked in the source, v0.6.18):
 #   Gradle wrapper 8.14.3 | Android Gradle Plugin 8.11.1 | Kotlin 2.1.21 | JDK 17
 #   compileSdk/targetSdk 36, minSdk 24
 #
