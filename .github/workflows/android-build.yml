@@ -1,6 +1,7 @@
 name: Build LifeTrack APK (Main + Lite)
 
 # Builds TWO apps from this project (module :app, flavour dimension "edition"):
+#   (Every APK is verified before upload; a cancelled run uploads nothing.)
 #   LifeTrack       (full, fullDebug)  -> artifact "LifeTrack-<version>"       holding LifeTrack-<version>.apk       (com.kamrulhasan.lifetrack)
 #   LifeTrack Lite  (lite, liteSlim)   -> artifact "LifeTrack-Lite-<version>"  holding LifeTrack-Lite-<version>.apk  (com.kamrulhasan.lifetrack.lite, smaller APK, "LITE" ribbon on the icon)
 # <version> is read from versionName in app/build.gradle.kts (for example 0.6.16), so every build has a clear name.
@@ -214,7 +215,7 @@ jobs:
           retention-days: 14
 
       - name: APK sizes
-        if: always() && steps.locate.outcome == 'success'
+        if: ${{ !cancelled() && steps.locate.outcome == 'success' }}
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
@@ -230,27 +231,50 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Gives the APKs clear names: LifeTrack-<version>.apk and LifeTrack-Lite-<version>.apk
-      - name: Name the APKs
+      # Each APK is CHECKED first (signature + package info). An APK that fails the check is NOT uploaded,
+      # so a broken file can never reach the phone ("App not installed as package appears to be invalid").
+      # The check result (package, versionCode, SDK levels, signer SHA-256) is written to the run Summary.
+      - name: Name and verify the APKs
         id: names
-        if: always() && steps.locate.outcome == 'success'
+        if: ${{ !cancelled() && steps.locate.outcome == 'success' }}
         shell: bash
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           VER="$(grep -m1 -E 'versionName *= *"' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')"
           if [ -z "$VER" ]; then VER="build-${GITHUB_RUN_NUMBER}"; fi
           mkdir -p "$RUNNER_TEMP/apk"
-          if [ -f app/build/outputs/apk/full/debug/app-full-debug.apk ]; then
-            cp app/build/outputs/apk/full/debug/app-full-debug.apk "$RUNNER_TEMP/apk/LifeTrack-$VER.apk"
-          fi
-          if [ -f app/build/outputs/apk/lite/slim/app-lite-slim.apk ]; then
-            cp app/build/outputs/apk/lite/slim/app-lite-slim.apk "$RUNNER_TEMP/apk/LifeTrack-Lite-$VER.apk"
-          fi
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
+          echo "Build tools: $BT"
+          check_apk() {
+            local src="$1" dst="$2" label="$3"
+            if [ ! -f "$src" ]; then
+              echo "- $label: NOT BUILT" >> "$GITHUB_STEP_SUMMARY"
+              return 0
+            fi
+            if ! "$BT/apksigner" verify --verbose --print-certs "$src" > "$RUNNER_TEMP/verify-$label.txt" 2>&1; then
+              echo "::error::$label APK failed the signature check, so it was NOT uploaded. See the Summary."
+              { echo "### $label APK: signature check FAILED"; echo '```'; head -n 30 "$RUNNER_TEMP/verify-$label.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              return 0
+            fi
+            "$BT/aapt2" dump badging "$src" 2>/dev/null | grep -E "^package:|^minSdkVersion|^sdkVersion|^targetSdkVersion|application-debuggable" > "$RUNNER_TEMP/badging-$label.txt" || true
+            cp "$src" "$dst"
+            {
+              echo "### $label APK check: OK"
+              echo '```'
+              grep -E "Verifies|Verified using|certificate SHA-256" "$RUNNER_TEMP/verify-$label.txt" || true
+              cat "$RUNNER_TEMP/badging-$label.txt" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          check_apk app/build/outputs/apk/full/debug/app-full-debug.apk "$RUNNER_TEMP/apk/LifeTrack-$VER.apk" "Main"
+          check_apk app/build/outputs/apk/lite/slim/app-lite-slim.apk "$RUNNER_TEMP/apk/LifeTrack-Lite-$VER.apk" "Lite"
           echo "Version: $VER"
           ls -l "$RUNNER_TEMP/apk" || true
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Upload Main APK (LifeTrack)
-        if: always() && steps.locate.outcome == 'success'
+        if: ${{ !cancelled() && steps.locate.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: LifeTrack-${{ steps.names.outputs.ver }}
@@ -259,7 +283,7 @@ jobs:
           retention-days: 30
 
       - name: Upload Lite APK (LifeTrack Lite)
-        if: always() && steps.locate.outcome == 'success'
+        if: ${{ !cancelled() && steps.locate.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: LifeTrack-Lite-${{ steps.names.outputs.ver }}
