@@ -25,9 +25,11 @@ on:
 permissions:
   contents: read
 
+# Every run has its own group, so a newer run never cancels an older one (uploading the ZIP and this file
+# separately used to start two runs, and the first one was cancelled).
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build:
